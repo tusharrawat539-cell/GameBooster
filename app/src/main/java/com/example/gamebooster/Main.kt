@@ -29,7 +29,7 @@ object Booster {
     fun sh(cmd: String): String = try {
         val m = Shizuku::class.java.getDeclaredMethod("newProcess", Array<String>::class.java, Array<String>::class.java, String::class.java)
         m.isAccessible = true
-        val p = m.invoke(null, arrayOf("sh", "-c", cmd), null, null) as Process
+        val p = m.invoke(null, arrayOf("sh", "-c", cmd), null, null) as java.lang.Process
         p.inputStream.bufferedReader().readText().also { p.waitFor() }
     } catch (e: Throwable) { "" }
 
