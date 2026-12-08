@@ -24,6 +24,7 @@ import rikka.shizuku.Shizuku
 
 
 object Booster {
+    val bg: java.util.concurrent.ExecutorService = java.util.concurrent.Executors.newSingleThreadExecutor()
     fun shizuku() = try { Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED } catch (e: Throwable) { false }
 
     fun sh(cmd: String): String = try {
@@ -46,14 +47,18 @@ object Booster {
             val am = c.getSystemService(ActivityManager::class.java)
             c.packageManager.getInstalledApplications(0)
                 .filter { it.flags and ApplicationInfo.FLAG_SYSTEM == 0 && it.packageName !in keep }
-                .forEach { if (sz && on(p, "force")) sh("am force-stop ${it.packageName}") else am.killBackgroundProcesses(it.packageName) }
+                .map { it.packageName }.let { t -> if (sz && on(p, "force")) sh(t.joinToString(";") { "am force-stop $it" }) else t.forEach { am.killBackgroundProcesses(it) } }
             if (sz) sh("am kill-all")
         }
         if (on(p, "dnd") && nm.isNotificationPolicyAccessGranted) {
-            s.putInt("dnd", nm.currentInterruptionFilter)
+            val o = nm.notificationPolicy
+            s.putInt("dnd", nm.currentInterruptionFilter).putInt("pc", o.priorityCategories)
+                .putInt("pcs", o.priorityCallSenders).putInt("pms", o.priorityMessageSenders)
             nm.notificationPolicy = NotificationManager.Policy(
-                NotificationManager.Policy.PRIORITY_CATEGORY_CALLS or NotificationManager.Policy.PRIORITY_CATEGORY_REPEAT_CALLERS,
-                NotificationManager.Policy.PRIORITY_SENDERS_ANY, 0)
+                NotificationManager.Policy.PRIORITY_CATEGORY_CALLS or NotificationManager.Policy.PRIORITY_CATEGORY_REPEAT_CALLERS or
+                    NotificationManager.Policy.PRIORITY_CATEGORY_MEDIA or NotificationManager.Policy.PRIORITY_CATEGORY_ALARMS or
+                    NotificationManager.Policy.PRIORITY_CATEGORY_SYSTEM,
+                NotificationManager.Policy.PRIORITY_SENDERS_ANY, o.priorityMessageSenders)
             nm.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_PRIORITY)
         }
         if (Settings.System.canWrite(c)) {
@@ -80,7 +85,10 @@ object Booster {
     fun restore(c: Context) {
         val p = c.getSharedPreferences("cfg", 0); val s = c.getSharedPreferences("saved", 0)
         val cr = c.contentResolver; val nm = c.getSystemService(NotificationManager::class.java)
-        if (s.contains("dnd") && nm.isNotificationPolicyAccessGranted) nm.setInterruptionFilter(s.getInt("dnd", 1))
+        if (s.contains("dnd") && nm.isNotificationPolicyAccessGranted) {
+            if (s.contains("pc")) nm.notificationPolicy = NotificationManager.Policy(s.getInt("pc", 0), s.getInt("pcs", 0), s.getInt("pms", 0))
+            nm.setInterruptionFilter(s.getInt("dnd", 1))
+        }
         if (Settings.System.canWrite(c)) {
             if (s.contains("bm")) Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE, s.getInt("bm", 1))
             if (s.contains("to")) Settings.System.putInt(cr, Settings.System.SCREEN_OFF_TIMEOUT, s.getInt("to", 60000))
@@ -106,7 +114,7 @@ class GameService : Service() {
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel("gb", "Game Boost", NotificationManager.IMPORTANCE_LOW))
         startForeground(1, Notification.Builder(this, "gb").setContentTitle("Boost active").setSmallIcon(android.R.drawable.ic_media_play).build())
-        active = true; Booster.boost(this, game); last = game; h.postDelayed(poll, 8000)
+        active = true; Booster.bg.execute { Booster.boost(this, game) }; last = game; h.postDelayed(poll, 8000)
         return START_NOT_STICKY
     }
 
@@ -120,7 +128,7 @@ class GameService : Service() {
         }
     }
 
-    override fun onDestroy() { active = false; h.removeCallbacksAndMessages(null); Booster.restore(this); super.onDestroy() }
+    override fun onDestroy() { active = false; h.removeCallbacksAndMessages(null); Booster.bg.execute { Booster.restore(this) }; super.onDestroy() }
     override fun onBind(i: Intent?): IBinder? = null
 }
 
@@ -146,16 +154,16 @@ class WatcherService : Service() {
             val auto = getSharedPreferences("cfg", 0).getStringSet("auto", emptySet())!!
             val g = game
             if (g == null) {
-                if (!GameService.active && last in auto) { game = last; misses = 0; Booster.boost(this@WatcherService, last) }
+                if (!GameService.active && last in auto) { val gg = last; game = gg; misses = 0; Booster.bg.execute { Booster.boost(this@WatcherService, gg) } }
             } else {
                 misses = if (last == g) 0 else misses + 1
-                if (misses >= 5) { Booster.restore(this@WatcherService); game = null }   // ~15 s grace
+                if (misses >= 5) { Booster.bg.execute { Booster.restore(this@WatcherService) }; game = null }   // ~15 s grace
             }
             h.postDelayed(this, 3000)
         }
     }
 
-    override fun onDestroy() { h.removeCallbacksAndMessages(null); if (game != null) Booster.restore(this); super.onDestroy() }
+    override fun onDestroy() { h.removeCallbacksAndMessages(null); if (game != null) Booster.bg.execute { Booster.restore(this) }; super.onDestroy() }
     override fun onBind(i: Intent?): IBinder? = null
 }
 
